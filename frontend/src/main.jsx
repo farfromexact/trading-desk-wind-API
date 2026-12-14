@@ -83,7 +83,7 @@ function useFeed(onAlert,preview=false){
   return {state,events,connected,clock,applyOptionsMonitor};
 }
 
-function Chart({contract,market,tf,bars,fiveMinuteBars,lastFiveBar,asOf,levels,structures,quote,op,focus,focusTime,provisional,onLatest,preview=false}){
+function Chart({continuous=false,contract,market,tf,bars,fiveMinuteBars,lastFiveBar,asOf,levels,structures,quote,op,focus,focusTime,provisional,onLatest,preview=false}){
   const element=useRef(), chart=useRef(), series=useRef(),markers=useRef(), lines=useRef([]),initial=useRef(true),focusApplied=useRef(null);
   const previousBars=useRef(EMPTY_BARS);
   const fullMarkers=useRef([]),markerTimes=useRef([]),refreshMarkerLabels=useRef(null);
@@ -226,7 +226,7 @@ function Chart({contract,market,tf,bars,fiveMinuteBars,lastFiveBar,asOf,levels,s
     if(i>=0){chart.current.timeScale().setVisibleLogicalRange({from:Math.max(0,i-50),to:Math.min(closed.length+8,i+12)});focusApplied.current=focusKey;}
   },[focus,focusTime,closed,op?.confirmation_bar,op?.signal_bar]);
   return <><div className="structure-controls">
-    <span>5分钟结构</span>
+    <span>{continuous?'Wind 主连 · ':''}5分钟结构</span>
     <div className="segments" role="group" aria-label="结构显示">
       {[['swing','波段'],['all','含内部'],['off','隐藏']].map(([value,label])=><button key={value} type="button"
         aria-pressed={detail===value} className={detail===value?'active':''} onClick={()=>setDetail(value)}>{label}</button>)}
@@ -277,7 +277,7 @@ function ReplayDialog({contract,market,onClose}){
 export function App({preview=false}){
   const [sound,setSound]=useState(false),soundRef=useRef(false),audio=useRef(null),[notice,setNotice]=useState('');
   const [root,setRoot]=useState('IM'),[tf,setTf]=useState(5),[chartHistory,setChartHistory]=useState(null),[selectedOp,setSelectedOp]=useState(null),[focus,setFocus]=useState(0);
-  const [edit,setEdit]=useState(false),[choice,setChoice]=useState(''),[busy,setBusy]=useState(false),[logFilter,setLogFilter]=useState('today'),[history,setHistory]=useState(preview);
+  const [logFilter,setLogFilter]=useState('today'),[history,setHistory]=useState(preview);
   const [replayOpen,setReplayOpen]=useState(false),replayRef=useRef(false);
   const [optionsOpen,setOptionsOpen]=useState(false);
   const [optionsBusy,setOptionsBusy]=useState(false);
@@ -335,8 +335,10 @@ export function App({preview=false}){
 
   const item=state?.instruments.find(x=>x.root===root);
   const contract=item?.contract||root;
-  const bars=chartHistory?.contract===contract&&chartHistory.tf===tf?chartHistory.rows:EMPTY_BARS;
-  const {bars: cardBars, remember: rememberCardBars} = useCardBars(state?.instruments, tf === 5 ? item?.contract : null, preview, api);
+  const chartKey=[contract,item?.source_contract,item?.trading_day].join('|');
+  const bars=chartHistory?.chartKey===chartKey&&chartHistory.tf===tf?chartHistory.rows:EMPTY_BARS;
+  const {bars: cardBars, remember: rememberCardBars} = useCardBars(
+    state?.instruments, tf === 5 ? item?.contract : null, preview, api);
   const context = marketContext.error ? {...marketContext.context, error: marketContext.error} : marketContext.context || {};
   const snapshot = state && {state, context, bars: cardBars, mode: preview ? 'preview' : 'live',
     view_time: preview ? state.server_time : new Date(clock).toISOString()};
@@ -366,7 +368,7 @@ export function App({preview=false}){
       try{
         const rows=await api('bars?contract='+encodeURIComponent(contract)+'&timeframe='+tf,{signal:controller.signal});
         if(controller.signal.aborted)return;
-        setChartHistory({contract,tf,rows});
+        setChartHistory({chartKey,tf,rows});
         if(tf===5)rememberCardBars(item,rows);
       }catch(e){
         if(controller.signal.aborted)return;
@@ -376,15 +378,11 @@ export function App({preview=false}){
     }
     read();
     return()=>{controller.abort();clearTimeout(retry);};
-  },[contract,tf,item?.trading_day,chartVersion,lastFive,state?.metrics.started_at,connected,preview,rememberCardBars]);
+  },[chartKey,tf,chartVersion,lastFive,state?.metrics.started_at,connected,preview,rememberCardBars]);
   const rank={confirmed:0,triggered:1,watching:2,filtered:3,uncertain:4,invalidated:5,expired:6};
   const ops=(state?.instruments.flatMap(x=>x.opportunities)||[]).filter(o=>(!preview||o.trading_day===state.preview_day)&&(history||currentOpportunity(o,state?.instruments.find(x=>x.contract===o.contract))&&['watching','confirmed','triggered','filtered'].includes(o.status))).sort((a,b)=>(rank[a.status]-rank[b.status])||b.signal_bar.localeCompare(a.signal_bar)).slice(0,history?30:8);
   const logs=events.filter(e=>e.kind!=='pivot'&&(logFilter==='all'||(e.known_at||'').slice(0,10)===today)).slice(0,80);
   function selectOp(op){setRoot(contractRoot(op.contract));setTf(5);setSelectedOp(op.id);setFocus(x=>x+1);requestAnimationFrame(()=>document.getElementById('opportunity-detail')?.scrollIntoView({behavior:'smooth',block:'start'}));}
-  async function saveChoice(auto=false){
-    setBusy(true);setNotice('');
-    try{await api('watchlist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({root,contract:auto?null:choice.trim()})});setEdit(false);}catch(e){setNotice(e.message);}finally{setBusy(false);}
-  }
   return <div className={'app atmosphere-'+atmosphereTone+(preview?' desk-preview':'')}>
     <div className="atmosphere-light" aria-hidden="true"/><div className="atmosphere-edge" aria-hidden="true"/>
     <div className="topline">
@@ -411,24 +409,23 @@ export function App({preview=false}){
       </header>
       {cardItems.length > 0 && <MarketCardGrid items={cardItems} selected={root} showStatus atmosphere={atmosphere}
         paused={!preview && (!connected || state.offline || Boolean(state.last_error && !guide.live))}
-        onSelect={next => { setRoot(next); setSelectedOp(null); setEdit(false); }}/>}
+        onSelect={next => { setRoot(next); setSelectedOp(null); }}/>}
     </section>
     <OptionsEnvironment root={root} context={state?.options?.contexts?.[root]} onOpen={()=>setOptionsOpen(true)}
       monitor={optionMonitor} onToggle={preview?null:toggleOptions} busy={optionsBusy||!connected}/>
     <main className="desk-workspace">
       <EtfFlowMonitor source={marketContext} clock={clock} connected={connected&&!state?.offline&&!replayOpen} preview={preview}/>
-      <section className="chart-panel panel"><div className="panel-head"><div className="chart-title"><h2>{shortContract(contract)} <span>价格结构</span></h2><button disabled={preview} className="text-button" onClick={()=>{setChoice(item?.contract||'');setEdit(!edit);}}>切换合约 ↗</button></div><div className="segments">{[1,5,15].map(n=><button key={n} disabled={preview&&n===1} title={preview&&n===1?'样本未载入1分钟线':undefined} className={tf===n?'active':''} onClick={()=>setTf(n)}>{n}分钟</button>)}</div></div>
-      {edit&&<form className="contract-form" onSubmit={e=>{e.preventDefault();saveChoice();}}><label>真实月份合约<input value={choice} onChange={e=>setChoice(e.target.value.toUpperCase())} placeholder={root+'2612.'+(item?.market.exchange||'CFE')} aria-label="真实月份合约"/></label><button disabled={busy} type="submit">应用</button><button disabled={busy} type="button" onClick={()=>saveChoice(true)}>恢复每日主力</button><button type="button" onClick={()=>setEdit(false)}>取消</button></form>}
-      <div className="chart-stats"><span>{item?.market.name} <b>{item?.market.unit}</b></span><span>背景 <b>15分钟</b></span><span>确认 <b>5分钟收盘</b></span><span>买一 <b>{price(item?.quote.rt_bid1)}</b></span><span>卖一 <b>{price(item?.quote.rt_ask1)}</b></span><span className="right chart-times"><span>已收盘 · {time(bars.at(-1)?.end)}</span>{liveBar&&<span className="live-candle-note" title={liveBar.source==='quotes_only'?'当前仅含已接收报价，等待Wind分钟数据补齐开高低价':'Wind盘中快照及实时报价预览，最终OHLC以收盘数据为准'}>{liveBar.forming?'未收盘':'待核对'} · {time(liveBar.end)}{liveBar.source==='quotes_only'?' · 局部报价':''}</span>}</span></div>
-      <Chart contract={contract} market={item?.market} tf={tf} bars={bars} fiveMinuteBars={cardBars[contract]} lastFiveBar={item?.last_bar} asOf={state?.server_time} levels={item?.levels} structures={item?.structures} quote={item?.quote} op={currentOp} focus={focus} provisional={liveBars} onLatest={()=>setSelectedOp(null)} preview={preview}/>
-      {currentOp?<div className="thesis" id="opportunity-detail"><div><span className={'direction '+(currentOp.direction===1?'up':'down')}>{currentOp.direction===1?'多':'空'}</span><h3>{setups[currentOp.setup]}</h3><span className="muted">{names[currentOp.status]}</span></div><p>{currentOp.reason}</p><div className="thesis-grid"><div><small>触发价</small><b>{price(currentOp.entry)}</b></div><div><small>结构失效</small><b>{price(currentOp.stop)}</b></div>{[0,1].map(i=><div key={i}><small>T{i+1} · {currentOp.targets[i]?.label||'待确认'}</small><b>{price(currentOp.targets[i]?.price)}</b></div>)}</div><div className="facts"><span>冻结关键位 {price(currentOp.level)} · {currentOp.level_name}</span><span>止损距离 {number(currentOp.risk)} {item?.market.unit}</span><span>距触发 {currentOp.entry&&item?.quote.rt_last>0?number(Math.abs(item.quote.rt_last-currentOp.entry)):'—'} {item?.market.unit}</span></div><OpportunityEvidence op={currentOp} instrument={item} connected={guide.live && quoteReady(item,clock)}/></div>:<div className="context-box"><div><span className="eyebrow">当前观察</span><h3>{item?.note||'等待行情就绪'}</h3><p>交易日 {item?.trading_day} · 先看15分钟环境，再等5分钟确认。</p></div><div className="context-metrics"><span>效率比<b>{item?.regime.efficiency?.toFixed(2)||'—'}</b></span><span>EMA斜率 / ATR<b>{item?.regime.slope?.toFixed(2)||'—'}</b></span></div></div>}
+      <section className="chart-panel panel"><div className="panel-head"><div className="chart-title"><h2>{shortContract(contract)}{item?.native?' 主连':''}</h2></div><div className="segments">{[1,5,15].map(n=><button key={n} disabled={preview&&n===1} title={preview&&n===1?'样本未载入1分钟线':undefined} className={tf===n?'active':''} onClick={()=>setTf(n)}>{n}分钟</button>)}</div></div>
+      <div className="chart-stats"><span>{item?.market.name} <b>{item?.market.unit}</b></span>{item?.native&&<span title={item.audit?.end?'最近三根完整5分钟线量价核对至 '+item.audit.end:'等待原生主连和月份合约量价核对'}>对应月份 <b>{shortContract(item.source_contract)||item.audit?.status||'待核对'}</b></span>}<span>买一 <b>{price(item?.quote.rt_bid1)}</b></span><span>卖一 <b>{price(item?.quote.rt_ask1)}</b></span><span className="right chart-times"><span>已收盘 · {time(bars.at(-1)?.end)}</span>{liveBar&&<span className="live-candle-note" title={liveBar.source==='quotes_only'?'当前仅含已接收报价，等待Wind分钟数据补齐开高低价':'Wind盘中快照及实时报价预览，最终OHLC以收盘数据为准'}>{liveBar.forming?'未收盘':'待核对'} · {time(liveBar.end)}{liveBar.source==='quotes_only'?' · 局部报价':''}</span>}</span></div>
+      <Chart continuous={item?.native} contract={contract} market={item?.market} tf={tf} bars={bars} fiveMinuteBars={tf===5?bars:cardBars[contract]} lastFiveBar={item?.last_bar} asOf={state?.server_time} levels={item?.levels} structures={item?.structures} quote={item?.quote} op={currentOp} focus={focus} provisional={liveBars} onLatest={()=>setSelectedOp(null)} preview={preview}/>
+      {currentOp?<div className="thesis" id="opportunity-detail"><div><span className={'direction '+(currentOp.direction===1?'up':'down')}>{currentOp.direction===1?'多':'空'}</span><h3>{setups[currentOp.setup]}</h3><span className="muted">{names[currentOp.status]}</span></div><p>{currentOp.reason}</p><div className="thesis-grid"><div><small>触发价</small><b>{price(currentOp.entry)}</b></div><div><small>结构失效</small><b>{price(currentOp.stop)}</b></div>{[0,1].map(i=><div key={i}><small>T{i+1} · {currentOp.targets[i]?.label||'待确认'}</small><b>{price(currentOp.targets[i]?.price)}</b></div>)}</div><div className="facts"><span>冻结关键位 {price(currentOp.level)} · {currentOp.level_name}</span><span>止损距离 {number(currentOp.risk)} {item?.market.unit}</span><span>距触发 {currentOp.entry&&item?.quote.rt_last>0?number(Math.abs(item.quote.rt_last-currentOp.entry)):'—'} {item?.market.unit}</span></div><OpportunityEvidence op={currentOp} instrument={item} connected={guide.live && quoteReady(item,clock)}/></div>:<div className="context-box"><div><span className="eyebrow">信号观察 · {shortContract(item?.contract)}{item?.native?' 主连':''}</span><h3>{item?.note||'等待行情就绪'}</h3><p>交易日 {item?.trading_day} · 先看15分钟环境，再等5分钟确认。</p></div><div className="context-metrics"><span>效率比<b>{item?.regime.efficiency?.toFixed(2)||'—'}</b></span><span>EMA斜率 / ATR<b>{item?.regime.slope?.toFixed(2)||'—'}</b></span></div></div>}
     </section><MarketContextPanel source={marketContext} clock={clock} instruments={state?.instruments} connected={connected&&!state?.offline&&!replayOpen} preview={preview} layout="rail"/><aside id="opportunity-radar" className="panel opportunity-panel"><div className="panel-head"><h2>{preview?'历史机会':'机会雷达'} <span className="count">{ops.length}</span></h2><button className="text-button" onClick={()=>setHistory(!history)}>{history?'只看当前':'包含历史'}</button></div><div className="aside-hint">{preview?'11月13日规则回放 · 历史静默':'盘中预警 · 收盘确认 · 条件失效'}</div><div className="op-list">{ops.length?ops.map(op=><Opportunity key={op.id} op={op} tone={atmosphere.actionable.some(o=>o.id===op.id)?'action':atmosphere.watching.some(o=>o.id===op.id)?'watch':null} market={state?.instruments.find(x=>x.contract===op.contract)?.market} selected={op.id===selectedOp} last={state?.instruments.find(x=>x.contract===op.contract)?.quote.rt_last} onClick={()=>selectOp(op)}/>):<div className="empty-state"><div className="empty-radar"><i/><i/><i/><b>＋</b></div><h3>{preview?'收盘快照，无当前入场信号':'等待条件完成'}</h3><p>市场状态、结构位置和后续确认一致时，机会会出现在这里。</p><ul>{state?.instruments.map(x=><li key={x.root}><b>{x.root}</b> {x.ready?x.note:x.status}</li>)}</ul></div>}</div><div className="aside-foot"><span className="small-dot"/>{preview?'历史预览 · 全部提醒静默':sound?'新的收盘确认将播放一次声音':'预警静默 · 点击顶部启用确认声音'}</div></aside></main>
     {optionsVisible&&<OptionsWorkbench root={root} opportunityId={currentOp?.id} context={state.options.contexts?.[root]}/>}
     <section className="panel event-panel"><div className="panel-head"><h2>事件记录 <span className="muted">保留当时依据</span></h2><div className="segments"><button className={logFilter==='today'?'active':''} onClick={()=>setLogFilter('today')}>今日</button><button className={logFilter==='all'?'active':''} onClick={()=>setLogFilter('all')}>全部记录</button></div></div><div className="event-scroll"><table><thead><tr><th>确认 / 生成时间</th><th>合约</th><th>事件</th><th>说明</th><th>来源</th></tr></thead><tbody>{logs.length?logs.map(e=><tr key={e.id} onClick={()=>e.opportunity&&selectOp(e.opportunity)} className={e.opportunity?'clickable':''}><td>{logFilter==='all'?fullTime(e.known_at):time(e.known_at)}</td><td>{shortContract(e.contract)||'系统'}</td><td><span className={'badge '+(e.opportunity?.status||'neutral')}>{e.opportunity?names[e.opportunity.status]:({structure:'结构变化',preview:'接近区域',revision:'数据修订',data_error:'数据异常',option_data_error:'期权数据异常',system:'系统状态'}[e.kind]||e.kind)}</span></td><td>{e.message}</td><td className="muted">{e.historical?'历史回放':'实时'}</td></tr>):<tr><td colSpan="5" className="empty-row">尚无事件，等待数据同步</td></tr>}</tbody></table></div></section>
-    <div className="replay-entry"><div><b>复核历史，而非推定成交</b><span>保留 Wind 原生K线标签；完整性确认通常晚于标签1分钟。夜盘归入下一交易日；首根15分钟完成前使用上一交易日背景。</span></div><button disabled={preview||!item?.contract} onClick={()=>setReplayOpen(true)}>打开 {root} 历史回放 ↗</button></div>
+    <div className="replay-entry"><div><b>复核历史，而非推定成交</b><span>保留 Wind 原生K线标签；完整性确认通常晚于标签1分钟。夜盘归入下一交易日；首根15分钟完成前使用上一交易日背景。</span></div><button disabled={preview||!item?.contract} onClick={()=>setReplayOpen(true)}>打开 {shortContract(item?.contract)} 历史回放 ↗</button></div>
     <footer><div className="atmosphere-preview-controls"><span>页面灯效</span><button onClick={()=>setAtmospherePreview('watch')}>预览橙色关注</button><button onClick={()=>setAtmospherePreview('confirmed')}>预览红色确认</button></div><span>{preview?'Wind 历史样本 · 布局预览':'Wind 实时数据 · 本机运行'} · <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></span><span>规则 {state?.rules.version||'v1.0'} · 初始规则待验证 · 不展示推定胜率</span></footer>
     {atmospherePreview&&<GuidanceExampleDialog step={atmospherePreview} onChange={setAtmospherePreview} onClose={()=>setAtmospherePreview(null)}/>}
-    {replayOpen&&<ReplayDialog contract={contract} market={item?.market} onClose={()=>setReplayOpen(false)}/>}
+    {replayOpen&&<ReplayDialog contract={item?.contract} market={item?.market} onClose={()=>setReplayOpen(false)}/>}
     {optionsVisible&&optionsOpen&&<OptionsDetails root={root} liveQuotes={state.options.quotes} contextRevision={state.options.contexts?.[root]?.generated_at} onClose={()=>setOptionsOpen(false)}/>}
   </div>;
 }

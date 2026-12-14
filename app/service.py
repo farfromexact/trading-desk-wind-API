@@ -10,6 +10,7 @@ import time
 from datetime import timedelta
 
 from .domain import ROOT, Bar, bar_finished_at, completed_bar, dt, expected_end, iso, load_config, now, quote_problem, quote_time, session, stable_id
+from .continuous import Continuous
 from .engine import Engine
 from .live_preview import LivePreview
 from .markets import market, valid_contract, root_of, trading_day, trading_windows, day_close, labels, ordered_days
@@ -28,7 +29,6 @@ class Desk:
             self.store.set('observation_runs',runs+[previous_run])
         self.store.set('rule_'+self.config['hash'],self.config)
         self.offline=offline
-        self.mapping={}
         self.watch={}
         self.calendar=set()
         self.calendars={}
@@ -41,6 +41,7 @@ class Desk:
         self.engines={}
         self.quotes={}
         self.preview=LivePreview()
+        self.continuous=Continuous(self)
         self.feed_state='离线回放' if offline else '正在连接 Wind'
         self.last_error=None
         self.pending={}
@@ -50,7 +51,7 @@ class Desk:
         self.history_pending=set()
         self.refresh_pending=set()
         self.retry=[]
-        self.calendar_ready=self.mapping_ready=False
+        self.calendar_ready=False
         self.proc=None
         self.connected=False
         self.reconnect_at=0
@@ -72,6 +73,7 @@ class Desk:
     def start_worker(self):
         self.options.reset()
         self.minute_refresh.clear()
+        self.continuous.reset()
         self.close_worker_queues()
         ctx=mp.get_context('spawn')
         self.commands,self.results,self.quote_results=ctx.Queue(),ctx.Queue(),ctx.Queue()
@@ -82,13 +84,12 @@ class Desk:
         self.pending.clear()
         self.retry.clear()
         self.bootstrap=True
-        self.calendar_ready=self.mapping_ready=False
+        self.calendar_ready=False
         self.history_pending.clear()
         self.refresh_pending.clear()
         self.feed_state='正在连接 Wind'
         self.initialized.clear()
         self.loading=set(self.watch.values())
-        self.mapping={}
         self.calendars={}
 
     def submit(self, op, **kwargs):
@@ -161,22 +162,11 @@ class Desk:
         return days[:bisect_right(days, day)][-self.config['history_days']:]
 
     def begin_watch(self, roots=None):
-        roots=roots or [r for r in self.config['watchlist'] if r in self.mapping and self.calendar_for(r)]
-        choices=self.store.get('choices',{})
-        pins=self.store.get('daily_pins',{})
-        legacy=self.store.get('daily_pin',{})
+        roots=roots or [r for r in self.config['watchlist'] if self.calendar_for(r)]
         added=[]
         for root in roots:
             day=self.current_day(root)
-            pin=pins.get(root,{})
-            if not pin and legacy.get('day')==day and root in legacy.get('mapping',{}):
-                pin={'day':day,'contract':legacy['mapping'][root]}
-            if pin.get('day')!=day:
-                pin={'day':day,'contract':self.mapping.get(root)}
-            code=choices.get(root) or pin.get('contract')
-            if not valid_contract(code,root):
-                self.root_errors[root]='等待有效的 Wind 主力合约映射'
-                continue
+            code=self.continuous.aliases[root]
             old=self.watch.get(root)
             if old and old in self.engines:
                 self.engines[old].expire_session(now(),'重新加载该品种，原未触发方案取消')
@@ -192,12 +182,11 @@ class Desk:
             self.preview.rows={k:v for k,v in self.preview.rows.items() if k[0] not in stale_codes}
             self.code_epochs[code]=self.code_epochs.get(code,0)+1
             self.watch[root]=code
+            self.continuous.begin(root,day)
             self.initialized.add(root)
             self.root_errors.pop(root,None)
-            pins[root]=pin
             self.loading.add(code)
             added.append(code)
-        self.store.set('daily_pins',pins)
         if not added:
             return
         self.bootstrap=True
@@ -205,22 +194,24 @@ class Desk:
         for code in added:
             cal=self.calendar_for(code)
             for tf in (1,5,15):
-                cached={b.end for b in self.store.bars(code,tf)}
-                for day in self.history_dates(code):
-                    windows=trading_windows(day,code,cal)
-                    if not windows or windows[0][0]>now():
-                        continue
-                    if day<self.current_day(code) and set(labels(day,code,tf,cal)).issubset(cached):
-                        continue
-                    start=windows[0][0]-timedelta(minutes=1)
-                    end=min(windows[-1][1],now())
-                    ident=self.submit('bars',code=code,timeframe=tf,start=start.strftime('%Y-%m-%d %H:%M:%S'),end=end.strftime('%Y-%m-%d %H:%M:%S'))
-                    self.history_pending.add(ident)
+                dates=self.history_dates(code)
+                if not dates:
+                    continue
+                # Fetch the active window in one native WSI per timeframe, never
+                # stitching or backfilling with a dated contract.
+                first=trading_windows(dates[0],code,cal)[0][0]
+                end=min(now(),trading_windows(dates[-1],code,cal)[-1][1])
+                if first>=end:
+                    continue
+                ident=self.submit('bars',code=code,timeframe=tf,
+                    start=(first-timedelta(minutes=1)).strftime('%Y-%m-%d %H:%M:%S'),
+                    end=end.strftime('%Y-%m-%d %H:%M:%S'))
+                self.history_pending.add(ident)
         self.feed_state='Wind 已连接 · 分品种同步中'
         self.finish_bootstrap()
 
     def available_bars(self, code, tf, after=None, *, at=None):
-        if not valid_contract(code):
+        if not valid_contract(code) and code not in self.continuous.aliases.values():
             return []
         at = at or now()
         dates = self.history_dates(code, at)
@@ -237,20 +228,26 @@ class Desk:
                 and completed_bar(b, at, self.config['bar_grace_seconds'], cal)]
 
     def chart_payload(self, code, tf):
-        if not valid_contract(code):
+        root = root_of(code)
+        main = root in self.config['watchlist'] and code == market(root)['alias']
+        if not main and not valid_contract(code):
             return b'[]'
         at = now()
         cal = self.calendar_for(code)
         grace = self.config['bar_grace_seconds']
-        key = (code, self.store.bar_versions.get((code, tf), 0), frozenset(cal),
+        version = (self.store.bar_versions.get((code, tf), 0), tuple(sorted(self.continuous.verified.get(root, {}).items())) if main else ())
+        key = (code, version, frozenset(cal),
                self.history_dates(code, at), grace, expected_end(at, tf, cal, grace, code))
         # Keep just one encoded reply per product/timeframe, shared by its
         # main chart, card and any additional tabs. Signal processing reads bars directly.
-        slot = (root_of(code), tf)
+        slot = (root, tf, main)
         cached = self.chart_cache.get(slot)
         if cached is None or cached[0] != key:
-            bars = self.available_bars(code, tf, at=at)
-            payload = json.dumps([b.json() for b in bars], allow_nan=False,
+            rows = [b.json() for b in self.available_bars(code, tf, at=at)]
+            if main:
+                for row in rows:
+                    row['source_contract'] = self.continuous.source(root, trading_day(row['end'], code, cal))
+            payload = json.dumps(rows, allow_nan=False,
                                  separators=(',', ':')).encode()
             cached = self.chart_cache[slot] = (key, payload)
         return cached[1]
@@ -404,6 +401,9 @@ class Desk:
             seconds=packet.get('native_seconds',0.)
             metric=self.request_metrics.setdefault(cmd['op'],dict(count=0,max_seconds=0.,last_seconds=0.))
             metric.update(count=metric['count']+1,max_seconds=max(metric['max_seconds'],seconds),last_seconds=seconds)
+            if cmd['op'].startswith('display_'):
+                self.continuous.handle(cmd,packet,now())
+                return
             if cmd['op']=='context':
                 future=self.context_waiters.get(packet['id'])
                 if seconds>2:
@@ -432,7 +432,7 @@ class Desk:
                 self.system_event(packet['error'],'data_error')
                 if code:
                     self.root_errors[root_of(code)]=packet['error']
-                if cmd['op'] in ('calendar','mapping','bars'):
+                if cmd['op'] in ('calendar','bars'):
                     self.retry.append((cmd,was_history))
             else:
                 if cmd['op']=='calendar':
@@ -442,20 +442,9 @@ class Desk:
                     if name=='CFFEX':
                         self.calendar=self.calendars[name]
                     self.calendar_ready=True
-                    aliases=[market(r)['alias'] for r in self.config['watchlist'] if market(r)['calendar']==name and r not in self.mapping]
-                    if aliases and not any(p['cmd']['op']=='mapping' and set(p['cmd'].get('aliases',[])) & set(aliases) for p in self.pending.values()):
-                        day=max((d for d in self.calendars[name] if d<=now().date().isoformat()),default=now().date().isoformat())
-                        self.submit('mapping',day=day,aliases=aliases)
                     for contract,engine in self.engines.items():
                         if market(contract)['calendar']==name:
                             engine.calendar=self.calendars[name]
-                elif cmd['op']=='mapping':
-                    valid={root:value for root,value in packet['payload'].items() if valid_contract(value,root)}
-                    self.mapping.update(valid)
-                    for root in packet['payload'].keys()-valid.keys():
-                        self.root_errors[root]='Wind 暂未返回有效主力映射，等待重试'
-                        self.retry.append((dict(cmd,aliases=[market(root)['alias']]),False))
-                    self.mapping_ready=True
                 elif cmd['op']=='bars':
                     bars=[Bar(**x) for x in packet['payload']]
                     at=now()
@@ -482,8 +471,8 @@ class Desk:
                         engine.expire_session(now(),'数据修订，原方案暂停并静默重算')
                         self.drain_engine(engine)
                         self.rebuild(cmd['code'])
-                if cmd['op'] in ('calendar','mapping') and self.calendar_ready and self.mapping_ready:
-                    roots=[r for r in self.config['watchlist'] if r in self.mapping and self.calendar_for(r) and (r not in self.initialized or r in cmd.get('roll_roots',[]))]
+                if cmd['op']=='calendar':
+                    roots=[r for r in self.config['watchlist'] if self.calendar_for(r) and r not in self.initialized]
                     if roots:
                         self.begin_watch(roots)
                 if self.last_error and not self.retry and not self.history_pending and not self.refresh_pending:
@@ -552,17 +541,15 @@ class Desk:
 
     def roll_sessions(self):
         at=now()
-        pins=self.store.get('daily_pins',{})
+        rolling=[]
         for root,code in list(self.watch.items()):
             cal=self.calendar_for(code)
             day=self.current_day(code,at)
             # Midnight doesn't reopen commodity sessions or replace their pinned contract.
             open_now=session(at,cal,code)=='交易中'
             prepare_day=day==at.date().isoformat() and at.hour==9
-            busy=any(root in p['cmd'].get('roll_roots',[]) for p in self.pending.values())
-            if pins.get(root,{}).get('day')!=day and (open_now or prepare_day) and not busy:
-                asof=max((d for d in cal if d<=at.date().isoformat()),default=day)
-                self.submit('mapping',day=asof,aliases=[market(root)['alias']],roll_roots=[root])
+            if root in self.initialized and self.continuous.dates.get(root)!=day and (open_now or prepare_day):
+                rolling.append(root)
             engine=self.engines.get(code)
             if engine and engine.day:
                 close=day_close(engine.day,code,cal)
@@ -570,6 +557,9 @@ class Desk:
                     engine.expire_session(at)
                     self.drain_engine(engine)
                     self.expired_days[code]=engine.day
+
+        if rolling:
+            self.begin_watch(rolling)
 
     async def run(self):
         if self.offline:
@@ -606,6 +596,7 @@ class Desk:
                     if self.last_refresh_slot!=now().strftime('%Y-%m-%d %H:%M'):
                         self.schedule_refresh()
                     self.roll_sessions()
+                    self.continuous.tick(clock,now())
                     if self.calendar_refresh_day!=now().date().isoformat():
                         self.request_calendars()
                     try:
@@ -661,19 +652,23 @@ class Desk:
             engine=self.engines.get(code)
             q=self.quotes.get(code,{})
             stamp=quote_time(q,root,self.calendar_for(root),now())
-            status,ready=self.health(code) if code else (self.root_errors.get(root,'等待主力映射'),False)
+            status,ready=self.health(code) if code else (self.root_errors.get(root,'等待主连行情'),False)
             instruments.append(dict(root=root,contract=code,market=spec,trading_day=self.current_day(root),quote=q,market_time=iso(stamp) if stamp else None,
                                     phase=session(now(),self.calendar_for(root),code or root),
                                     bar_versions={tf:self.store.bar_versions.get((code,tf),0) for tf in (1,5,15)},
                                     live_bars=self.preview.snapshot(code,now()) if code else {},
                                     age_seconds=round((now()-stamp).total_seconds(),1) if stamp else None,
                                     status=status,ready=ready,**(engine.snapshot() if engine else {'regime':{'state':'warming','label':'数据预热'},'note':'正在加载真实行情','levels':[],'structures':[],'opportunities':[]})))
+            if code == self.continuous.aliases[root]:
+                days=self.history_dates(code)
+                instruments[-1].update(native=True, source_contract=self.continuous.source(root,instruments[-1]['trading_day']),
+                    previous_day=days[-2] if len(days)>1 else None, audit=dict(self.continuous.audit.get(root,{})))
         active=sum(x['phase']=='交易中' for x in instruments)
         phase=f'{active} / {len(instruments)} 品种交易中' if active else '休市 / 等待开盘'
         return {'server_time':iso(now()),'sent_ms':time.time()*1000,'phase':phase,'feed_state':self.feed_state,
                 'last_error':self.last_error,'bootstrap_remaining':len(self.history_pending),'instruments':instruments,
                 'rules':{'version':self.config['version'],'hash':self.config['hash']},'metrics':self.metrics,'offline':self.offline,
-                'acquisition':{'pending':request_status,
+                'acquisition':{'pending':request_status,'continuous_error':self.continuous.error,
                                'native_requests':self.request_metrics,'quote_processing_lag_ms':self.quote_processing_lag_ms,
                                'option_queue':[dict(op=j['op'],root=j.get('root'),codes_count=len(j.get('codes',[]))) for j in self.options.jobs]},
                 'options':{'version':self.options.config['version'],'monitor':self.options.monitor_state(),
@@ -681,14 +676,7 @@ class Desk:
                            'quotes':{code:{k:v for k,v in q.items() if k!='_field_seen'} for code,q in self.options.quotes.items()}}}
 
     def set_watch(self, root, code):
-        if root not in self.config['watchlist'] or code and not valid_contract(code,root):
-            raise ValueError('请输入同品种真实月份合约，如 AU2612.SHF、SC2612.INE、T2612.CFE；留空恢复每日主力')
-        if not self.connected or not self.calendar_ready or not self.mapping_ready:
-            raise ValueError('等待 Wind 连接和主力映射完成后再切换')
-        choices=self.store.get('choices',{})
-        choices[root]=code
-        self.store.set('choices',choices)
-        self.begin_watch([root] if self.watch else None)
+        raise ValueError('八个品种统一使用 Wind 原生主连，不支持手动设定月份')
 
     def stop(self):
         self.cancel_context('服务已停止')

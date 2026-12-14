@@ -10,7 +10,7 @@ import time
 
 from .domain import ROOT, dt, iso, now, quote_time, stable_id
 from .markets import phase, trading_day, at_time
-from .markets import market
+from .markets import market, valid_contract
 from .options_core import analyse, candidates, finite, futures_reference, horizon_dates, quote_issue, select_pool, trading_days_left
 from .options_wind import INDEX_UNDERLYINGS, OPTION_ROOTS
 
@@ -128,9 +128,19 @@ class OptionsDesk:
             epoch=self.desk.code_epochs.get(contract,0)
             day=self.desk.current_day(root)
             query_day=max((d for d in self.desk.calendar_for(root) if d<=now().date().isoformat()),default=day)
-            if old and (old['contract'],old['epoch'],old['day'],old.get('query_day'))==(contract,epoch,day,query_day):
-                continue
             underlying=INDEX_UNDERLYINGS.get(root,contract)
+            if root not in INDEX_UNDERLYINGS and contract==market(root)['alias']:
+                underlying=self.desk.continuous.source(root,day)
+                if not valid_contract(underlying,root):
+                    self.jobs=deque(x for x in self.jobs if x['root']!=root)
+                    self.entries.pop(root,None)
+                    self.rows.pop(root,None)
+                    self.views.pop(root,None)
+                    self.context_history.pop(root,None)
+                    continue
+                epoch=(epoch,underlying,day)
+            if old and (old['contract'],old['epoch'],old['day'],old.get('query_day'),old['underlying'])==(contract,epoch,day,query_day,underlying):
+                continue
             self.jobs=deque(x for x in self.jobs if x['root']!=root)
             self.entries[root]=dict(contract=contract,underlying=underlying,epoch=epoch,day=day,query_day=query_day,
                                     contracts=[],pool=[],daily=[],last_snapshot=0.,chain_loaded=False,error=None,updated=0)
@@ -413,6 +423,8 @@ class OptionsDesk:
         focus=set(INDEX_UNDERLYINGS[r] for r in self.entries if r in INDEX_UNDERLYINGS and phase(now(),r,self.desk.calendar_for(r))=='交易中')
         for root,e in self.entries.items():
             if phase(now(),root,self.desk.calendar_for(root))=='交易中':
+                if e['underlying']!=e['contract']:
+                    focus.add(e['underlying'])
                 focus.update(x['code'] for x in e['pool'] if not x.get('expiry') or at_time(x['expiry'],'15:00')>now())
         for study in self.studies.values():
             if study['status'] in ('waiting','observing'):

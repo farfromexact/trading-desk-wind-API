@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 
 const EMPTY = [];
-const sameSeries = (left, right) => left.contract === right.contract
+const sameSeries = (left, right) => left.contract === right.contract && left.source_contract === right.source_contract
   && left.trading_day === right.trading_day && left.last_bar === right.last_bar
   && left.bar_versions?.[5] === right.bar_versions?.[5];
 
@@ -27,11 +27,11 @@ export function useCardBars(instruments = EMPTY, selectedFive, preview, api) {
     const old = entries.current.get(item.contract);
     const compact = Array.isArray(rows)
       ? rows.filter(b => typeof b?.end === 'string' && Number.isFinite(b.close))
-        .map(({end, open, high, low, close}) => ({end, open, high, low, close}))
-      : old && old.trading_day === item.trading_day ? old.rows : EMPTY;
+        .map(({end, open, high, low, close, source_contract}) => ({end, open, high, low, close, source_contract}))
+      : old && old.source_contract === item.source_contract && old.trading_day === item.trading_day ? old.rows : EMPTY;
     const retry = !Array.isArray(rows) || !compact.length;
-    const {contract, trading_day, last_bar, bar_versions} = item;
-    entries.current.set(contract, {contract, trading_day, last_bar, bar_versions, rows: compact, retry,
+    const {contract, source_contract, trading_day, last_bar, bar_versions} = item;
+    entries.current.set(contract, {contract, source_contract, trading_day, last_bar, bar_versions, rows: compact, retry,
       nextRead: Date.now() + (retry ? 30_000 : 300_000)});
     invalidate(version => version + 1);
   }, []);
@@ -63,7 +63,7 @@ export function useCardBars(instruments = EMPTY, selectedFive, preview, api) {
   const bars = {};
   for (const i of instruments) {
     const entry = entries.current.get(i.contract);
-    if (entry && entry.trading_day === i.trading_day) bars[i.contract] = entry.rows;
+    if (entry && entry.source_contract === i.source_contract && entry.trading_day === i.trading_day) bars[i.contract] = entry.rows;
   }
   return {bars, remember};
 }

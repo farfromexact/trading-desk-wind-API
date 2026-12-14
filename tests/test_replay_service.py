@@ -78,32 +78,30 @@ def test_historical_confirmations_never_audible_and_ids_deduplicate(tmp_path):
     desk.stop()
 
 
-def test_manual_selection_keeps_real_contract_and_expires_old_plans(tmp_path,monkeypatch):
+def test_native_watch_ignores_saved_months_and_rejects_switches(tmp_path):
     desk=Desk(tmp_path,offline=True)
-    desk.offline=False
-    desk.connected=desk.calendar_ready=desk.mapping_ready=True
-    desk.mapping={'IM':'IM2612.CFE','IF':'IF2612.CFE'}
     desk.commands=queue.Queue()
     desk.calendar={'2026-11-09','2026-11-10'}
-    monkeypatch.setattr(desk,'finish_bootstrap',lambda:None)
-    desk.set_watch('IM','IM2611.CFE')
-    assert desk.watch=={'IM':'IM2611.CFE','IF':'IF2612.CFE'}
+    desk.store.set('choices', {'IM':'IM2611.CFE'})
+    desk.store.set('daily_pins', {'IM':dict(day='2026-11-10',contract='IM2612.CFE')})
+    desk.begin_watch(['IM','IF'])
+    assert desk.watch=={'IM':'IM.CFE','IF':'IF.CFE'}
     assert desk.store.get('choices')['IM']=='IM2611.CFE'
-    desk.set_watch('IM',None)
-    assert desk.watch['IM']=='IM2612.CFE'
+    with pytest.raises(ValueError):
+        desk.set_watch('IM','IM2611.CFE')
     desk.stop()
 
 
-def test_daily_primary_is_pinned_within_day(tmp_path,monkeypatch):
+def test_only_eight_native_codes_are_subscribed_and_requested(tmp_path):
     desk=Desk(tmp_path,offline=True)
     desk.commands=queue.Queue()
-    desk.calendar={'2026-11-10'}
-    desk.mapping={'IM':'IM2612.CFE','IF':'IF2612.CFE'}
-    monkeypatch.setattr(desk,'finish_bootstrap',lambda:None)
+    desk.calendars={name:{'2026-11-09','2026-11-10'} for name in ('CFFEX','INE','SHFE')}
     desk.begin_watch()
-    desk.mapping={'IM':'IM2611.CFE','IF':'IF2611.CFE'}
-    desk.begin_watch()
-    assert desk.watch=={'IM':'IM2612.CFE','IF':'IF2612.CFE'}
+    expected={'IM.CFE','IF.CFE','IH.CFE','AG.SHF','AU.SHF','SC.INE','T.CFE','TL.CFE'}
+    assert set(desk.commands.get()['codes'])==expected
+    assert set(desk.watch.values())==expected
+    assert {(j['cmd']['code'],j['cmd']['timeframe']) for j in desk.pending.values() if j['cmd']['op']=='bars'}=={
+        (code,tf) for code in expected for tf in (1,5,15)}
     desk.stop()
 
 
