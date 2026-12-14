@@ -15,7 +15,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-BACKEND, V2 = 8765, 8770
+BACKEND, V2, TERRAIN = 8765, 8770, 8785
 HOST = '127.0.0.1'
 
 
@@ -71,6 +71,8 @@ def listener(port):
     if port == BACKEND:
         expected = (directory == ROOT and ' -m uvicorn app.main:app ' in command
                     and f' --host {HOST} ' in command and f' --port {port} ' in command)
+    elif port == TERRAIN:
+        expected = directory == ROOT and ' -m app.terrain ' in command
     else:
         expected = v2_directory(directory) and ' scripts/serve_dashboard_v2.py ' in command
     if owner != str(os.getuid()) or not expected:
@@ -88,6 +90,14 @@ def launch_lock():
 
 
 def start_process(port):
+    if port == TERRAIN:
+        vite = ROOT / 'frontend/node_modules/vite/bin/vite.js'
+        if not vite.is_file():
+            raise RuntimeError('请先运行 install-mac.command 安装前端依赖')
+        subprocess.run(['node', str(vite), 'build', '--config', 'frontend/terrain/vite.config.js'],
+                       cwd=ROOT, check=True)
+        return subprocess.Popen([sys.executable, '-m', 'app.terrain'], cwd=ROOT,
+                                start_new_session=True)
     # Claim the actual TCP port before uvicorn runs the app lifespan and starts Wind.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -99,15 +109,28 @@ def start_process(port):
             cwd=ROOT, pass_fds=(sock.fileno(),), start_new_session=True)
 
 
+def verify_terrain(identity, pid):
+    if (not isinstance(identity, dict) or identity.get('service') != 'wind-terrain'
+            or identity.get('root') != str(ROOT) or identity.get('pid') != pid
+            or identity.get('flow') is not True):
+        raise RuntimeError('8785 地形服务身份或版本不匹配')
+
+
 def wait_ready(port, child):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         connection = HTTPConnection(HOST, port, timeout=1)
         try:
-            connection.request('GET', '/openapi.json')
+            connection.request('GET', '/api/health' if port == TERRAIN else '/openapi.json')
             response = connection.getresponse()
             if response.status == 200:
                 schema = json.load(response)
+                if port == TERRAIN:
+                    current = listener(port)
+                    if not current or (child and current.pid != child.pid):
+                        raise RuntimeError('8785 地形进程已变化')
+                    verify_terrain(schema, current.pid)
+                    return
                 info = schema.get('info') if isinstance(schema, dict) else None
                 if not isinstance(info, dict) or info.get('title') != 'Wind 实时机会工作台':
                     raise RuntimeError(f'端口 {port} 的看板身份不匹配')
@@ -122,26 +145,39 @@ def wait_ready(port, child):
     raise RuntimeError(f'{port} 在 60 秒内没有就绪，请查看启动日志')
 
 
-def start(open_browser):
-    child = None
+def start(open_browser, *, terrain=False, live=False):
+    ports = [TERRAIN] if terrain else [BACKEND]
+    if terrain and live:
+        ports.append(BACKEND)
+    children = []
     try:
         with launch_lock():
-            running = listener(BACKEND)
-            if running is None:
-                child = start_process(BACKEND)
-            wait_ready(BACKEND, child)
-            page = url(BACKEND)
-            print(f'{"复用" if running else "已启动"} {page}', flush=True)
+            for port in ports:
+                running = listener(port)
+                child = None
+                if running is None:
+                    child = start_process(port)
+                    children.append(child)
+                wait_ready(port, child)
+                print(f'{"复用" if running else "已启动"} {url(port)}', flush=True)
+            page = url(ports[0])
             if open_browser and subprocess.run(['/usr/bin/open', page], check=False).returncode:
                 print(f'请在浏览器打开 {page}', file=sys.stderr)
-        if child is None:
+        if not children:
             return 0
         print('保持此终端打开。Control+C 关闭本窗口启动的服务。', flush=True)
-        return int(child.wait() not in (0, -signal.SIGTERM, -signal.SIGINT))
+        # Reap either service promptly without stopping the other one.
+        if len(children) == 1:
+            return int(children[0].wait() not in (0, -signal.SIGTERM, -signal.SIGINT))
+        while None in [child.poll() for child in children]:
+            time.sleep(.25)
+        return int(any(child.returncode not in (0, -signal.SIGTERM, -signal.SIGINT)
+                       for child in children))
     finally:
-        if child is not None and child.poll() is None:
-            child.terminate()
-            child.wait()
+        for child in children:
+            if child.poll() is None:
+                child.terminate()
+                child.wait()
 
 
 def stop(check_only, ports=(V2, BACKEND)):
@@ -154,6 +190,8 @@ def stop(check_only, ports=(V2, BACKEND)):
                 if current is None:
                     print(f'{port} 已停止。')
                     continue
+                if port == TERRAIN:
+                    wait_ready(port, None)
                 print(f'已确认 {port} 看板，PID {current.pid}。', flush=True)
                 if check_only:
                     continue
@@ -181,11 +219,15 @@ def stop(check_only, ports=(V2, BACKEND)):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
-    actions.add_parser('start').add_argument('--no-browser', action='store_true')
-    actions.add_parser('stop').add_argument('--check', action='store_true')
+    launch = actions.add_parser('start')
+    launch.add_argument('--no-browser', action='store_true')
+    launch.add_argument('--terrain', choices=['view', 'live'])
+    shutdown = actions.add_parser('stop')
+    shutdown.add_argument('--check', action='store_true')
+    shutdown.add_argument('--terrain', action='store_true')
     args = parser.parse_args()
     if args.action == 'stop':
-        return stop(args.check)
+        return stop(args.check, (TERRAIN,) if args.terrain else (V2, BACKEND))
 
     def interrupt(signum, frame):
         raise KeyboardInterrupt
@@ -193,10 +235,10 @@ def main():
     signal.signal(signal.SIGHUP, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        return start(not args.no_browser)
+        return start(not args.no_browser, terrain=bool(args.terrain), live=args.terrain == 'live')
     except KeyboardInterrupt:
         return 130
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 

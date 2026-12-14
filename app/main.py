@@ -118,9 +118,10 @@ class ChartInterest(BaseModel):
 @app.post('/api/chart-interest')
 async def chart_interest(body:ChartInterest,request:Request):
     desk=request.app.state.desk
-    if body.contract not in desk.watch.values():
+    code = body.contract
+    if code not in desk.watch.values():
         raise HTTPException(400,'仅支持当前监测合约')
-    desk.touch_minute_chart(body.contract)
+    desk.touch_minute_chart(code)
     return {'ok':True}
 
 
@@ -142,8 +143,8 @@ async def opportunities(request:Request):
 
 @app.get('/api/replay')
 async def replay(request:Request,contract:str,day:str):
-    if not valid_contract(contract):
-        raise HTTPException(400,'仅支持监控品种的真实月份合约')
+    if not valid_contract(contract) and contract not in request.app.state.desk.continuous.aliases.values():
+        raise HTTPException(400,'仅支持监控品种的主连或存档合约')
     try:
         return await asyncio.to_thread(build_replay,ROOT/'data'/'desk.sqlite3',contract,day,request.app.state.desk.config)
     except ValueError:

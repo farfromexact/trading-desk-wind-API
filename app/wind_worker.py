@@ -114,10 +114,13 @@ def worker_main(commands, results, quote_results=None):
                 if op == 'calendar':
                     r = check(w.tdays(cmd['start'], cmd['end'], 'TradingCalendar='+cmd.get('calendar','CFFEX')), '交易日历')
                     payload = [str(x)[:10] for x in r.Times]
-                elif op == 'mapping':
+                elif op == 'display_mapping':
                     aliases=cmd.get('aliases', ['IM.CFE','IF.CFE'])
-                    r = check(w.wss(','.join(aliases), 'trade_hiscode', 'tradeDate=' + cmd['day'].replace('-', '')), '主力映射')
-                    payload = dict(zip([code.split('.')[0] for code in aliases], r.Data[0]))
+                    r = check(w.wss(','.join(aliases), 'trade_hiscode', 'tradeDate=' + cmd.get('asof',cmd['day']).replace('-', '')), '主力映射')
+                    codes = list(r.Codes)
+                    if sorted(codes) != sorted(aliases) or len(r.Data[0]) != len(codes):
+                        raise ValueError('主力映射返回代码不完整')
+                    payload = dict(zip([code.split('.')[0] for code in codes], r.Data[0]))
                 elif op == 'subscribe':
                     if subscriptions.get('futures'):
                         w.cancelRequest(subscriptions['futures'])
@@ -131,8 +134,10 @@ def worker_main(commands, results, quote_results=None):
                     r = check(w.wsq(','.join(cmd['codes']), 'rt_last,rt_bid1,rt_ask1,rt_vol,rt_date,rt_time'), '快照')
                     quote_results.put(serialize_quotes(r,snapshot=True))
                     payload = None
-                elif op == 'bars':
+                elif op in ('bars', 'display_bars', 'display_probe'):
                     r = check(w.wsi(cmd['code'], 'open,high,low,close,volume', cmd['start'], cmd['end'], f"BarSize={cmd['timeframe']}"), '分钟线')
+                    if list(r.Codes) != [cmd['code']]:
+                        raise ValueError(f"Wind 分钟线代码不匹配 {cmd['code']} / {r.Codes}")
                     columns = {f.lower(): col for f, col in zip(r.Fields, r.Data)}
                     payload = []
                     for i, stamp in enumerate(r.Times):

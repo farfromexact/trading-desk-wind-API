@@ -114,27 +114,26 @@ def test_candidate_continues_across_midnight_and_treasury_after_1500():
         assert e.day==trading_day(after,code,CAL)
 
 
-def test_single_market_failure_and_switch_dont_reset_others(tmp_path,monkeypatch):
+def test_single_market_failure_and_reload_dont_reset_others(tmp_path,monkeypatch):
     monkeypatch.setattr('app.service.now',lambda:dt('2026-11-10 10:01:10'))
     d=Desk(tmp_path)
     d.commands=queue.Queue()
-    d.connected=d.calendar_ready=d.mapping_ready=True
+    d.connected=d.calendar_ready=True
     d.calendar=CAL
     d.calendars={'CFFEX':CAL,'SHFE':CAL,'INE':CAL}
-    d.mapping={'IM':'IM2612.CFE','AU':'AU2612.SHF'}
-    d.watch=dict(d.mapping)
-    im=Engine('IM2612.CFE',d.config,CAL)
-    d.engines['IM2612.CFE']=im
-    d.quotes['IM2612.CFE']={'rt_date':20261110,'rt_time':100110,'rt_last':100}
+    d.watch={'IM':'IM.CFE','AU':'AU.SHF'}
+    im=Engine('IM.CFE',d.config,CAL)
+    d.engines['IM.CFE']=im
+    d.quotes['IM.CFE']={'rt_date':20261110,'rt_time':100110,'rt_last':100}
     monkeypatch.setattr(d,'gap_problem',lambda code,at:None)
-    d.loading.add('AU2612.SHF')
+    d.loading.add('AU.SHF')
     d.root_errors['AU']='Wind 查询错误'
-    assert d.health('IM2612.CFE')==('实时',True)
-    assert not d.health('AU2612.SHF')[1]
-    d.set_watch('AU','AU2702.SHF')
-    assert d.engines['IM2612.CFE'] is im
-    assert d.quotes['IM2612.CFE']['rt_last']==100
-    assert d.watch['AU']=='AU2702.SHF'
+    assert d.health('IM.CFE')==('实时',True)
+    assert not d.health('AU.SHF')[1]
+    d.begin_watch(['AU'])
+    assert d.engines['IM.CFE'] is im
+    assert d.quotes['IM.CFE']['rt_last']==100
+    assert d.watch['AU']=='AU.SHF'
     d.stop()
 
 

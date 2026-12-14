@@ -24,6 +24,8 @@ def receipt(result):
 
 
 def context_priority(op):
+    if op.startswith('display_'):
+        return 15
     return -100 if op == 'stop' else 20 if op == 'context' else 10 if op.startswith('option_') else 0
 
 

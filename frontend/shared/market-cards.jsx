@@ -66,7 +66,7 @@ export function MarketCardGrid({items, selected, onSelect, atmosphere, showStatu
         const curveLabel = bars.length
           ? `${bars.length}根5分钟收盘线 · ${datedClock(bars[0].end)} 至 ${datedClock(bars.at(-1).end)}`
           : '5分钟收盘线待补齐';
-        const title = [fullName, item.basisDetail, source + ' ' + (item.changeTime || '—'),
+        const title = [fullName, item.native && `Wind 原生主连 ${item.contract} · 对应月份 ${item.source_contract||item.audit?.status||'待核对'}`, item.basisDetail, source + ' ' + (item.changeTime || '—'),
           curveLabel, item.status, item.note].filter(Boolean).join('\n');
         return <button key={item.root} type="button" className={'market-card ' + tone(item.pct) + (selected === item.root ? ' selected' : '')}
           aria-pressed={selected === item.root} aria-label={showStatus ? '选择' + fullName + ' ' + item.root : '查看 ' + item.root + ' ' + fullName + ' 走势'}
@@ -78,7 +78,7 @@ export function MarketCardGrid({items, selected, onSelect, atmosphere, showStatu
           <div className="change-basis">{caption}</div>
           <Spark item={item} label={curveLabel}/>
           <div className="card-structure"><span>15m结构</span><b>{structures[item.regime?.state] || item.regime?.label || '待同步'}</b></div>
-          <div className="card-price"><span>{shortContract(item.contract) || '待映射'}</span><b>{formatPrice(item.price, item.market)}</b></div>
+          <div className="card-price"><span>{item.native ? '主连 '+(shortContract(item.source_contract).slice(-4)||'待核对') : shortContract(item.contract) || '待映射'}</span><b>{formatPrice(item.price, item.market)}</b></div>
           {showStatus && <time className="card-time" dateTime={item.changeTime || undefined}>{source} {item.quoteUsable ? clockSeconds(item.changeTime) : datedClock(item.changeTime)}</time>}
         </button>;
       })}</div>

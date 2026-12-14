@@ -137,14 +137,17 @@ export function contracts(snapshot) {
         : sourceSession.name === '夜盘' ? sourceSession.start : dayOf(changeTime);
       prior = history.findLast(bar => hmOf(bar.end) === closeTime && bar.end < cutoff);
     }
+    if (quoteUsable && instrument.previous_day && dayOf(prior?.end || '') !== instrument.previous_day) prior = null;
+    const priceMonth = observation.source === 'bar' ? lastBar?.source_contract : instrument.source_contract;
+    const rolled = prior?.source_contract && priceMonth && prior.source_contract !== priceMonth;
     const pct = prior ? (price / prior.close - 1) * 100 : null;
     const quality = price !== null && !finite(pct) ? '收盘基准待载入' : observation.quality;
     const cross = context.cross?.find(row => row.code === contract);
     return {...instrument, mode: snapshot.mode, price, pct, changeTime, quality, quoteUsable, daily, curveSession, sourceSession,
       trend: cardTrend(history),
       usable: finite(pct) && (quoteUsable || reviewPhase(instrument.phase)), priceSource: observation.source,
-      prevClose: prior?.close, prevCloseTime: prior?.end, basis: '较前收盘',
-      basisDetail: `相对 ${prior?.end?.slice(0,10)||'缺失'} ${clock(prior?.end)} 的完整5分钟收盘价。${cross?` Wind 原涨跌幅 ${signed(cross.change_pct)}%（${datedClock(cross.time)}），基准可能不同。`:''}`};
+      prevClose: prior?.close, prevCloseTime: prior?.end, basis: rolled ? '换月含价差' : '较前收盘',
+      basisDetail: `${rolled ? prior.source_contract+' → '+priceMonth+'，跨月比较。' : ''}相对 ${prior?.end?.slice(0,10)||'缺失'} ${clock(prior?.end)} 的完整5分钟收盘价。${cross?` Wind 原涨跌幅 ${signed(cross.change_pct)}%（${datedClock(cross.time)}），基准可能不同。`:''}`};
   });
 }
 

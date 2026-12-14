@@ -80,3 +80,42 @@ def test_stop_rechecks_process_identity_and_leaves_a_replacement_alone(monkeypat
     send.assert_not_called()
     assert desk.stop(check_only=False) == 1
     send.assert_called_once_with(v2.pid, desk.signal.SIGINT)
+
+
+@pytest.mark.parametrize('live,ports', [(False, [8785]), (True, [8785, 8765])])
+def test_terrain_reuses_services_and_opens_only_the_viewer(monkeypatch, tmp_path, live, ports):
+    monkeypatch.setattr(desk, 'ROOT', tmp_path)
+    identify = Mock(return_value=object())
+    launch = Mock()
+    browser = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(desk, 'listener', identify)
+    monkeypatch.setattr(desk, 'wait_ready', Mock())
+    monkeypatch.setattr(desk, 'start_process', launch)
+    monkeypatch.setattr(desk.subprocess, 'run', browser)
+    assert desk.start(True, terrain=True, live=live) == 0
+    assert [call.args[0] for call in identify.call_args_list] == ports
+    launch.assert_not_called()
+    browser.assert_called_once_with(['/usr/bin/open', desk.url(8785)], check=False)
+
+
+def test_terrain_rejects_foreign_health_response():
+    identity = dict(service='wind-terrain', pid=101, root=str(desk.ROOT), flow=True)
+    desk.verify_terrain(identity, 101)
+    for change in [dict(service='other'), dict(pid=102), dict(root='/other'), dict(flow=False)]:
+        with pytest.raises(RuntimeError):
+            desk.verify_terrain({**identity, **change}, 101)
+
+
+def test_stop_terrain_targets_only_its_verified_listener(monkeypatch, tmp_path):
+    monkeypatch.setattr(desk, 'ROOT', tmp_path)
+    identify = Mock(return_value=desk.Listener(200, tmp_path, 'terrain'))
+    monkeypatch.setattr(desk, 'listener', identify)
+    monkeypatch.setattr(desk, 'output', lambda *args: '')
+    ready = Mock()
+    send = Mock()
+    monkeypatch.setattr(desk, 'wait_ready', ready)
+    monkeypatch.setattr(desk.os, 'kill', send)
+    assert desk.stop(False, (desk.TERRAIN,)) == 0
+    assert [call.args[0] for call in identify.call_args_list] == [8785, 8785]
+    ready.assert_called_once_with(8785, None)
+    send.assert_called_once_with(200, desk.signal.SIGTERM)
