@@ -104,11 +104,11 @@ async def context_monitor(body:MonitorChoice,request:Request):
 
 
 @app.get('/api/bars')
-async def bars(request:Request,contract:str,timeframe:int=5):
+async def bars(request:Request,contract:str,timeframe:int=5,studies:bool=False):
     if timeframe not in (1,5,15):
         raise HTTPException(400,'周期必须是1、5或15分钟')
     desk=request.app.state.desk
-    return Response(desk.chart_payload(contract,timeframe),media_type='application/json')
+    return Response(desk.chart_payload(contract,timeframe,studies=studies),media_type='application/json')
 
 
 class ChartInterest(BaseModel):

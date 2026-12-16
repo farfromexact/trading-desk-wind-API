@@ -43,12 +43,15 @@ class Store:
             self.bar_versions[key] = self.bar_versions.get(key, 0) + 1
         return changed
 
-    def bars(self, code, timeframe, after=None):
+    def bars(self, code, timeframe, after=None, *, through=None):
         query = 'SELECT payload FROM bars WHERE contract=? AND timeframe=?'
         params = (code, timeframe)
         if after is not None:
             query += ' AND end>?'
             params += (after,)
+        if through is not None:
+            query += ' AND end<=?'
+            params += (through,)
         rows = self.db.execute(query + ' ORDER BY end', params)
         return [Bar(**json.loads(r[0])) for r in rows]
 

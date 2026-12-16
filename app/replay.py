@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 
 from .domain import ROOT, Bar, bar_finished_at, completed_bar, dt, iso, load_config, now
+from .chart_studies import chart_rows
 from .engine import Engine
 from .markets import market, trading_day
 
@@ -25,6 +26,7 @@ def build_replay(db_path, contract, day, config=None):
     bars=[Bar(**json.loads(r[0])) for r in rows]
     # A rolling live calendar must not discard older, already cached replay dates.
     bars=[b for b in bars if completed_bar(b,now(),config['bar_grace_seconds']) and trading_day(b.end,contract,calendar)<=day]
+    history = bars
     days=sorted({trading_day(b.end,contract,calendar) for b in bars})[-config['history_days']:]
     bars=[b for b in bars if trading_day(b.end,contract,calendar) in days]
     digest=hashlib.sha256(json.dumps([b.json() for b in bars],sort_keys=True).encode()).hexdigest()
@@ -39,9 +41,13 @@ def build_replay(db_path, contract, day, config=None):
             view['structures']=view['structures'][-80:]
             frames.append({'label':b.end,'available_after':iso(available),'snapshot':view,'events':deepcopy(engine.events)})
         engine.events.clear()
+    def prior(tf, first, last):
+        return (b for b in history if b.timeframe == tf and first <= b.end <= last)
+
+    chart = chart_rows([b for b in bars if b.timeframe == 5], calendar, prior)
     return {'mode':'final_bar_replay','description':'终态K线回放；确认时间为按Wind标签推算的最早可用时刻，并非当时实际收到数据的时刻。实际发布记录请查看事件日志。',
             'contract':contract,'market':market(contract,config),'day':day,'rule_version':config['version'],'rule_hash':config['hash'],'source_sha256':digest,
-            'bars':[b.json() for b in bars if b.timeframe==5],'frames':frames}
+            'bars':chart,'frames':frames}
 
 
 def main():
