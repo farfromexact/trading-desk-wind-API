@@ -10,6 +10,7 @@ import time
 from datetime import timedelta
 
 from .domain import ROOT, Bar, bar_finished_at, completed_bar, dt, expected_end, iso, load_config, now, quote_problem, quote_time, session, stable_id
+from .chart_studies import chart_rows
 from .continuous import Continuous
 from .engine import Engine
 from .live_preview import LivePreview
@@ -227,7 +228,7 @@ class Desk:
         return [b for b in rows if trading_day(b.end, code, cal) in allowed
                 and completed_bar(b, at, self.config['bar_grace_seconds'], cal)]
 
-    def chart_payload(self, code, tf):
+    def chart_payload(self, code, tf, *, studies=False):
         root = root_of(code)
         main = root in self.config['watchlist'] and code == market(root)['alias']
         if not main and not valid_contract(code):
@@ -236,14 +237,22 @@ class Desk:
         cal = self.calendar_for(code)
         grace = self.config['bar_grace_seconds']
         version = (self.store.bar_versions.get((code, tf), 0), tuple(sorted(self.continuous.verified.get(root, {}).items())) if main else ())
+        if studies and tf == 15:
+            version += (self.store.bar_versions.get((code, 5), 0),)
         key = (code, version, frozenset(cal),
                self.history_dates(code, at), grace, expected_end(at, tf, cal, grace, code))
-        # Keep just one encoded reply per product/timeframe, shared by its
-        # main chart, card and any additional tabs. Signal processing reads bars directly.
-        slot = (root, tf, main)
+        # Cache one response per display variant. Cards do not need studies,
+        # and the signal engine continues to consume unannotated bars.
+        slot = (root, tf, main, studies)
         cached = self.chart_cache.get(slot)
         if cached is None or cached[0] != key:
-            rows = [b.json() for b in self.available_bars(code, tf, at=at)]
+            bars = self.available_bars(code, tf, at=at)
+            if studies:
+                def history(period, first, last):
+                    return self.store.bars(code, period, after=iso(dt(first)-timedelta(seconds=1)), through=last)
+                rows = chart_rows(bars, cal, history)
+            else:
+                rows = [b.json() for b in bars]
             if main:
                 for row in rows:
                     row['source_contract'] = self.continuous.source(root, trading_day(row['end'], code, cal))

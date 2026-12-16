@@ -141,3 +141,20 @@
   .market-context--rail .mc-heading{padding-block:9px}.market-context--rail .mc-grid{gap:8px 0;padding-bottom:8px}.market-context--rail .mc-metric strong{margin-block:4px}.market-context--rail .mc-comparison th,.market-context--rail .mc-comparison td{padding-block:4px;line-height:1.35}.market-context--rail .mc-cross{padding-block:7px}.market-context--rail .mc-etfs{padding-block:5px}.market-context--rail .mc-etfs th,.market-context--rail .mc-etfs td{padding-block:4px}
   .market-context--rail .mc-details summary{padding-block:5px}
 }
+
+/* Chart studies share the candlestick time scale. Reserve room for the lower pane. */
+.chart-panel .chart-stats{flex-wrap:wrap;gap:6px 12px}
+.structure-controls .study-action{padding:5px 9px;font-size:11px;color:#a9c6d5;border:1px solid #375262;background:#151e26}
+.structure-controls .study-action:hover,.structure-controls .study-action[aria-pressed=true]{color:#d1fff3;background:#243e42;border-color:#68afab}
+.structure-controls .anchor-clear,.study-values .anchor-hint{color:#5de1db}
+.structure-controls .latest-action{margin-left:auto}
+.study-controls .segments{max-width:100%;flex-wrap:wrap}
+.study-values{display:flex;flex-wrap:wrap;gap:4px 16px;padding:7px 16px;line-height:16px;color:#9bb1c1;font-size:11px;font-variant-numeric:tabular-nums;background:#121a21;border-bottom:1px solid #283641}
+.study-values span{white-space:nowrap}
+.study-values .study-warn{color:#e8bc74}
+.chart-wrap.with-study .chart-canvas,.desk-workspace .chart-wrap.with-study .chart-canvas{height:clamp(445px,55vh,725px)}
+@media(max-width:600px){
+  .structure-controls,.study-values{padding-inline:10px;gap:6px 10px}
+  .structure-controls .segments button{padding-inline:6px}
+  .chart-wrap.with-study .chart-canvas,.desk-workspace .chart-wrap.with-study .chart-canvas{height:420px}
+}
